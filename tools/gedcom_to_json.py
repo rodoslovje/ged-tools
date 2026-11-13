@@ -1,7 +1,6 @@
 # scripts/gedcom_to_json.py
 
 import argparse
-import locale
 import os
 import sys
 import json
@@ -13,6 +12,11 @@ import ssl
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from gedcom.parser import Parser
+
+try:
+    from tools.collation import sort_key
+except ImportError:  # run as a script: tools/ is on sys.path, the repo root is not
+    from collation import sort_key
 
 # --- Configuration ---
 # Define paths relative to the project root.
@@ -1450,17 +1454,13 @@ def main():
 
     # --- File Processing Loop ---
     # Find all files ending with .ged in the input directory.
-    try:
-        locale.setlocale(locale.LC_COLLATE, ("sl_SI", "UTF-8"))
-    except locale.Error:
-        locale.setlocale(locale.LC_COLLATE, "")
     gedcom_files = sorted(
         [
             unicodedata.normalize("NFC", f)
             for f in os.listdir(INPUT_DIR)
             if f.lower().endswith(".ged")
         ],
-        key=locale.strxfrm,
+        key=sort_key,
     )
 
     if not gedcom_files:
@@ -1517,7 +1517,7 @@ def main():
                 metadata.append(meta)
             if 0 < len(pending) <= args.workers:
                 print(
-                    f"Waiting for: {', '.join(sorted(pending, key=locale.strxfrm))}",
+                    f"Waiting for: {', '.join(sorted(pending, key=sort_key))}",
                     file=sys.stderr,
                 )
 
@@ -1545,7 +1545,7 @@ def main():
         except (json.JSONDecodeError, OSError):
             preserved = []
     combined = metadata_out + preserved
-    combined.sort(key=lambda x: locale.strxfrm(x.get("contributor", "")))
+    combined.sort(key=lambda x: sort_key(x.get("contributor", "")))
     with open(metadata_output_path, "w", encoding="utf-8") as f:
         json.dump(combined, f, ensure_ascii=False, indent=4)
 

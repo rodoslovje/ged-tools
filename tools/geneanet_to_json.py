@@ -42,7 +42,6 @@ import argparse
 import csv
 import hashlib
 import json
-import locale
 import os
 import re
 import sys
@@ -50,6 +49,11 @@ import unicodedata
 from collections import Counter, OrderedDict
 from datetime import datetime
 from glob import glob
+
+try:
+    from tools.collation import sort_key
+except ImportError:  # run as a script: tools/ is on sys.path, the repo root is not
+    from collation import sort_key
 
 INPUT_ROOT = "data/geneanet"
 # Username -> contributor worksheet, looked up inside INPUT_ROOT by default.
@@ -410,7 +414,7 @@ def finalize_index(stats):
     for stat in stats.values():
         stat["graves_count"] = len(stat.pop("_depots"))
         index.append(stat)
-    index.sort(key=lambda s: (locale.strxfrm(s.get("name", "")), s.get("username", "")))
+    index.sort(key=lambda s: (sort_key(s.get("name", "")), s.get("username", "")))
     return index
 
 
@@ -427,10 +431,7 @@ def update_metadata_file(entries, output_dir):
     preserved = [e for e in existing
                  if not e.get("contributor", "").endswith(CONTRIB_SUFFIX)]
     combined = preserved + entries
-    try:
-        combined.sort(key=lambda x: locale.strxfrm(x.get("contributor", "")))
-    except Exception:
-        combined.sort(key=lambda x: x.get("contributor", ""))
+    combined.sort(key=lambda x: sort_key(x.get("contributor", "")))
     write_json(path, combined, None)
 
 
@@ -514,7 +515,7 @@ def sync_contributors(contributors, username_map):
 def save_contributors(path, contributors):
     """Write contributors.json with entries in Slovenian alphabetical order."""
     ordered = OrderedDict(
-        (k, contributors[k]) for k in sorted(contributors, key=locale.strxfrm))
+        (k, contributors[k]) for k in sorted(contributors, key=sort_key))
     with open(path, "w", encoding="utf-8") as f:
         json.dump(_to_nfc(ordered), f, ensure_ascii=False, indent=2)
 
@@ -578,11 +579,6 @@ def main():
     OUTPUT_DIR = args.output_dir
     per_contributor = not args.single_file
 
-    try:
-        locale.setlocale(locale.LC_COLLATE, ("sl_SI", "UTF-8"))
-    except locale.Error:
-        locale.setlocale(locale.LC_COLLATE, "")
-
     map_path = args.username_map or os.path.join(args.input_root, USERNAME_MAP)
     if args.import_map:
         return import_username_map(map_path, args.contributors)
@@ -643,7 +639,7 @@ def main():
     index = {} if per_contributor else []
     total_persons = total_families = 0
 
-    for cid in sorted(buckets, key=locale.strxfrm):
+    for cid in sorted(buckets, key=sort_key):
         bucket = buckets[cid]
         persons, families = bucket["persons"], bucket["families"]
         persons.sort(key=lambda r: (

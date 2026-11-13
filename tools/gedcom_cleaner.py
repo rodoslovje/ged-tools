@@ -228,7 +228,6 @@ Examples:
 import argparse
 import codecs
 import io
-import locale
 import os
 import re
 import sys
@@ -242,6 +241,11 @@ import chardet
 from gedcom.element.element import Element
 from gedcom.parser import Parser
 import gedcom.tags
+
+try:
+    from tools.collation import sort_key
+except ImportError:  # run as a script: tools/ is on sys.path, the repo root is not
+    from collation import sort_key
 
 # Register Python codecs named 'ansel' and 'gedcom' (ANSEL with GEDCOM extensions).
 # Needed so files declaring `1 CHAR ANSEL` can be decoded directly rather than
@@ -4370,11 +4374,6 @@ def main():
             sys.exit(1)
         os.makedirs(args.output_dir, exist_ok=True)
 
-        try:
-            locale.setlocale(locale.LC_COLLATE, ("sl_SI", "UTF-8"))
-        except locale.Error:
-            locale.setlocale(locale.LC_COLLATE, "")
-
         import unicodedata as _ud
 
         all_in_dir = [
@@ -4402,7 +4401,7 @@ def main():
                 )
         else:
             ged_files = all_in_dir
-        ged_files = sorted(ged_files, key=locale.strxfrm)
+        ged_files = sorted(ged_files, key=sort_key)
         if not ged_files:
             print(f"No .ged files found in '{args.input_dir}'.", file=sys.stderr)
             sys.exit(0)
@@ -4447,7 +4446,7 @@ def main():
                 all_results.append((filename, c_stats, s_stats, t_stats))
                 if 0 < len(pending) <= args.workers:
                     print(
-                        f"Waiting for: {', '.join(sorted(pending, key=locale.strxfrm))}",
+                        f"Waiting for: {', '.join(sorted(pending, key=sort_key))}",
                         file=sys.stderr,
                     )
 
@@ -4476,7 +4475,7 @@ def main():
             if any(_changed(c, s, t, p) for _, c, s, t in all_results)
         ]
 
-        all_results.sort(key=lambda x: locale.strxfrm(x[0]))
+        all_results.sort(key=lambda x: sort_key(x[0]))
 
         # Strip .ged/.GED extension for display
         def _stem(fn: str) -> str:

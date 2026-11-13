@@ -23,7 +23,6 @@ from col 2 are appended to notes as "Naziv" and "Inicialka" respectively.
 import argparse
 import hashlib
 import json
-import locale
 import os
 import re
 import sys
@@ -31,6 +30,11 @@ import unicodedata
 from datetime import datetime
 
 import openpyxl
+
+try:
+    from tools.collation import sort_key
+except ImportError:  # run as a script: tools/ is on sys.path, the repo root is not
+    from collation import sort_key
 
 INPUT_FILE = "data/zdgm/seznam-borcev.xlsx"
 OUTPUT_FILE = "data/output/Borci-Maister-military-persons.json"
@@ -388,8 +392,8 @@ def main():
     wb.close()
 
     records.sort(key=lambda r: (
-        locale.strxfrm(r.get("surname", "") or ""),
-        locale.strxfrm(r.get("name", "") or ""),
+        sort_key(r.get("surname", "") or ""),
+        sort_key(r.get("name", "") or ""),
         r.get("birth", {}).get("date", "") or "",
     ))
 
@@ -455,11 +459,7 @@ def _update_metadata(output_path, count, source_mtime):
 
     preserved = [e for e in existing if e.get("contributor") != CONTRIBUTOR]
     combined = preserved + [entry]
-    try:
-        locale.setlocale(locale.LC_COLLATE, ("sl_SI", "UTF-8"))
-    except locale.Error:
-        locale.setlocale(locale.LC_COLLATE, "")
-    combined.sort(key=lambda x: locale.strxfrm(x.get("contributor", "")))
+    combined.sort(key=lambda x: sort_key(x.get("contributor", "")))
 
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(combined, f, ensure_ascii=False, indent=4)

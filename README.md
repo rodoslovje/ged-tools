@@ -26,6 +26,11 @@ source .venv/bin/activate      # Mac / Linux
 pip install -r requirements.txt
 ```
 
+`PyICU` (Slovenian sort order, `tools/collation.py`) builds against the system ICU library.
+Install it first if `pip` fails on PyICU: `brew install icu4c pkgconf` on macOS (then
+`export PKG_CONFIG_PATH="$(brew --prefix icu4c)/lib/pkgconfig"`), `sudo apt install libicu-dev pkg-config`
+on Debian/Ubuntu, `sudo pacman -S icu` on Arch.
+
 All scripts must be run from the project root directory.
 
 ---

@@ -24,7 +24,6 @@ import argparse
 import hashlib
 import html
 import json
-import locale
 import os
 import re
 import ssl
@@ -36,6 +35,11 @@ from datetime import date, datetime
 from glob import glob
 
 import openpyxl
+
+try:
+    from tools.collation import sort_key
+except ImportError:  # run as a script: tools/ is on sys.path, the repo root is not
+    from collation import sort_key
 
 try:
     import certifi
@@ -1203,7 +1207,7 @@ def update_metadata_file(new_entries, output_dir):
         if not e.get("contributor", "").endswith("-matricula")
     ]
     combined = preserved + new_clean
-    combined.sort(key=lambda x: locale.strxfrm(x.get("contributor", "")))
+    combined.sort(key=lambda x: sort_key(x.get("contributor", "")))
 
     with open(path, "w", encoding="utf-8") as f:
         json.dump(_to_nfc(combined), f, ensure_ascii=False, indent=4)
@@ -1239,15 +1243,10 @@ def main():
         print(f"Error: input directory '{args.input_root}' not found.", file=sys.stderr)
         return 1
 
-    try:
-        locale.setlocale(locale.LC_COLLATE, ("sl_SI", "UTF-8"))
-    except locale.Error:
-        locale.setlocale(locale.LC_COLLATE, "")
-
     files = sorted(
         (unicodedata.normalize("NFC", p)
          for p in glob(os.path.join(args.input_root, "**", "*.xlsx"), recursive=True)),
-        key=locale.strxfrm,
+        key=sort_key,
     )
     files = [f for f in files if not os.path.basename(f).startswith("~$")]
 
@@ -1274,7 +1273,7 @@ def main():
             existing_index = {}
 
     summaries = []
-    for contributor in sorted(by_contributor, key=locale.strxfrm):
+    for contributor in sorted(by_contributor, key=sort_key):
         summaries.append(process_contributor(
             contributor, by_contributor[contributor], contributors,
             full_mode, existing_index))

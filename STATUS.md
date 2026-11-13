@@ -1,5 +1,5 @@
 # STATUS — ged-tools
-_Updated 2026-11-02_
+_Updated 2026-11-13_
 
 Python GEDCOM tools (see README). Last work: `source_unit` (parish / cemetery place) on Matricula + Geneanet records (24. 10.), `narrative_to_gedcom` (Slovenian narrative PDF → GEDCOM), Geneanet cemeteries per contributor, name placeholders (8.–11. 9.).
 
@@ -16,5 +16,6 @@ Python GEDCOM tools (see README). Last work: `source_unit` (parish / cemetery pl
 - `dd_mmm_yyyy` returns values that already match the GEDCOM date grammar unchanged (ABT/EST/CAL/BEF/AFT, BET…AND, FROM/TO, INT (text), dual years, B.C./BCE, @#D…@ calendars); heuristics only run on everything else
 - `source_unit` comes from the converters: Matricula = the parish of the row's book as `matricula-index.json` names it (else the row's župnija), Geneanet = cemetery place minus postcode (else the cemetery name)
 - `name_lower` re-cases ALL-CAPS *words* (2+ letters, no lowercase), not only all-caps values, so `Given /SURNAME/` exports are fixed; mixed-case words, single letters, parenthesized text and Roman numerals outside the surname (`III`, `II.,`) stay verbatim
-- Run all scripts from the repo root; `data/` is an external symlink
+- Slovenian sorting (file lists, contributors, surnames) goes through `tools/collation.sort_key` (PyICU, `sl_SI`), never `locale.strxfrm` — the C-library sl_SI collation differs between macOS and Linux
+- Run all scripts from the repo root; `data/` is an external symlink (`~/Work/srd/srd-indeks`)
 - UTF-8 file with stray cp1250 bytes (BOM, or mostly-valid UTF-8): decode as UTF-8, cp1250 only for the invalid byte runs (`_decode_mostly_utf8`) — never the whole file as cp1250

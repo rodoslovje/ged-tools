@@ -91,32 +91,16 @@ from gedcom.parser import Parser
 import gedcom.tags
 
 try:
+    from tools.collation import sort_key
     from tools.gedcom_cleaner import _repair_broken_lines
 except ImportError:  # run as a script: tools/ is on sys.path, the repo root is not
+    from collation import sort_key
     from gedcom_cleaner import _repair_broken_lines
 
 # ---------------------------------------------------------------------------
 # Locale-aware collation key (č after c, š after s, ž after z)
 # ---------------------------------------------------------------------------
 
-_COLLATION_SPECIAL = {
-    "č": "c\x7d",
-    "ć": "c\x7e",
-    "đ": "d\x7f",
-    "š": "s\x7f",
-    "ž": "z\x7f",
-}
-
-
-def _collation_key(s: str) -> str:
-    result = []
-    for ch in s.casefold():
-        mapped = _COLLATION_SPECIAL.get(ch)
-        if mapped:
-            result.append(mapped)
-        else:
-            result.append(unicodedata.normalize("NFD", ch)[0])
-    return "".join(result)
 
 
 # ---------------------------------------------------------------------------
@@ -623,7 +607,7 @@ def _surname_rows(
                 if place:
                     break
             rows.append((surn, place))
-        rows.sort(key=lambda r: _collation_key(r[0]))
+        rows.sort(key=lambda r: sort_key(r[0]))
         return rows
     else:
         seen: set = set()
@@ -638,7 +622,7 @@ def _surname_rows(
                 continue
             seen.add(surn)
             rows.append(surn)
-        rows.sort(key=_collation_key)
+        rows.sort(key=sort_key)
         return rows
 
 
@@ -669,12 +653,12 @@ def _person_rows(
         rows.sort(
             key=lambda r: (
                 _date_sort_key(r[2]),
-                _collation_key(r[1]),
-                _collation_key(r[0]),
+                sort_key(r[1]),
+                sort_key(r[0]),
             )
         )
     else:
-        rows.sort(key=lambda r: (_collation_key(r[1]), _collation_key(r[0])))
+        rows.sort(key=lambda r: (sort_key(r[1]), sort_key(r[0])))
     return rows
 
 
@@ -848,13 +832,13 @@ def _url_rows(
                             wg, ws = _get_name(indi)
                 marr, marr_place = _get_marriage(el)
                 fam_rows.append((hg, hs, wg, ws, marr, marr_place, urls))
-    indi_rows.sort(key=lambda r: (_collation_key(r[1]), _collation_key(r[0])))
+    indi_rows.sort(key=lambda r: (sort_key(r[1]), sort_key(r[0])))
     fam_rows.sort(
         key=lambda r: (
-            _collation_key(r[1]),
-            _collation_key(r[0]),
-            _collation_key(r[3]),
-            _collation_key(r[2]),
+            sort_key(r[1]),
+            sort_key(r[0]),
+            sort_key(r[3]),
+            sort_key(r[2]),
         )
     )
     return indi_rows, fam_rows
@@ -922,13 +906,13 @@ def _addr_rows(
                             wg, ws = _get_name(indi)
                 marr, marr_place = _get_marriage(el)
                 fam_rows.append((hg, hs, wg, ws, marr, marr_place, addrs))
-    indi_rows.sort(key=lambda r: (_collation_key(r[1]), _collation_key(r[0])))
+    indi_rows.sort(key=lambda r: (sort_key(r[1]), sort_key(r[0])))
     fam_rows.sort(
         key=lambda r: (
-            _collation_key(r[1]),
-            _collation_key(r[0]),
-            _collation_key(r[3]),
-            _collation_key(r[2]),
+            sort_key(r[1]),
+            sort_key(r[0]),
+            sort_key(r[3]),
+            sort_key(r[2]),
         )
     )
     return indi_rows, fam_rows
@@ -1069,19 +1053,19 @@ def _family_rows(root_elements, ptr_index, sort_by_date: bool = False) -> list[t
         rows.sort(
             key=lambda r: (
                 _date_sort_key(r[4]),
-                _collation_key(r[1]),
-                _collation_key(r[0]),
-                _collation_key(r[3]),
-                _collation_key(r[2]),
+                sort_key(r[1]),
+                sort_key(r[0]),
+                sort_key(r[3]),
+                sort_key(r[2]),
             )
         )
     else:
         rows.sort(
             key=lambda r: (
-                _collation_key(r[1]),
-                _collation_key(r[0]),
-                _collation_key(r[3]),
-                _collation_key(r[2]),
+                sort_key(r[1]),
+                sort_key(r[0]),
+                sort_key(r[3]),
+                sort_key(r[2]),
             )
         )
     return rows
@@ -1105,7 +1089,7 @@ def software_query(input_paths: list[str], use_csv: bool) -> None:
             )
         )
 
-    rows.sort(key=lambda r: _collation_key(r[0]))
+    rows.sort(key=lambda r: sort_key(r[0]))
 
     headers = ("File", "SOUR", "Name", "Version", "Corporation")
     if use_csv:
