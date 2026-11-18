@@ -374,6 +374,10 @@ At least one of `--person`, `--surnames`, `--family`, `--url`, `--addr`, or `--d
 | `--descendants`         | With named `--person`: also include all descendants.                                                                                   |
 | `--surnames`            | Output unique surnames instead of full person rows.                                                                                    |
 | `--location`            | With `--surnames`: also output the place of the oldest occurrence of each surname.                                                     |
+| `--eka`                 | Earliest known ancestor on the direct paternal (Y-DNA) and maternal (mtDNA) line of each named `--person` (default: the home person). |
+| `--y-dna`               | Print the whole direct paternal line (father's father's …) from the person (generation 0) up to the earliest known ancestor.        |
+| `--mt-dna`              | Same for the direct maternal line (mother's mother's …).                                                                              |
+| `--last-surname`        | With `--eka`/`--y-dna`/`--mt-dna`: stop at the earliest ancestor on each line who has a real surname (not empty, `NN`, `XY`, `???` …).                    |
 | `--family`              | List all families: `Husband Wife ⚭yyyy Place`                                                                                          |
 | `--url [URL]`           | List INDI and FAM records whose media (OBJE) subtree contains URL as a case-insensitive substring. Omit value to match any URL.        |
 | `--search-events`       | With `--url`: also search within event subtrees (e.g. birth, death) for linked media.                                                  |
@@ -432,6 +436,23 @@ Franc Renko *1901 +1964 Stara Sušica,Primorje-Gorski Kotar,Croatia
 
 **`--addr`** (plain text): same person/family rows as `--person`/`--family`, filtered to those with a matching ADDR
 
+**`--eka`** (plain text): line, name, birth date (full GEDCOM date; baptism date as `bapt. …` when there is no birth date), place, generations above the start person. With several start persons each block is headed by the person's name. Adopted/foster/step `FAMC` links (`PEDI`) are not followed. A female start person with no known father has no Y-DNA ancestor (`(none)`).
+
+```
+Y-DNA  Josip Renka *CAL 1735 (7 gen.)
+mtDNA  Marija *ABT 1740 Vinji Vrh pri Semiču, Semič, Slovenia (8 gen.)
+```
+
+**`--y-dna` / `--mt-dna`** (plain text): generation, name, birth date, place — same start persons and rules as `--eka`
+
+```
+Y-DNA line of Luka Renko:
+   0 Luka Renko *16 MAR 1974 Kranj, Kranj, Slovenia
+   1 Edvard Renko *29 JUL 1939 Klošter, Metlika, Slovenia
+   …
+   7 Josip Renka *CAL 1735
+```
+
 **`--duplicate-url`** (plain text): duplicate URL, then per-OBJE groups with referencing persons
 
 ```
@@ -449,6 +470,8 @@ https://www.familysearch.org/ark:/61903/3:1:3QS7-L99C-5C34?view=index&lang=en
 | ----------------------- | ------------------------------------------------------------------------------------ |
 | `--person`              | `Name, Surname, Birth, Death, Place`                                                 |
 | `--family`              | `Husband_Given, Husband_Surname, Wife_Given, Wife_Surname, Marriage, Marriage_Place` |
+| `--eka`                 | `Person, Line, Name, Surname, Birth, Place, Generations` (`--id` adds `ID` after `Line`) |
+| `--y-dna` / `--mt-dna`  | `Person, Line, Generation, Name, Surname, Birth, Place` (`--id` adds `ID` after `Generation`) |
 | `--surnames`            | `Surname`                                                                            |
 | `--surnames --location` | `Surname, Location`                                                                  |
 | `--url`                 | `Name, Surname, Birth, Death, Place, URLs`                                           |
@@ -468,6 +491,14 @@ python tools/gedcom_query.py family.ged --person "Franc Renko 1901" --ancestors
 
 # List a specific person's descendants
 python tools/gedcom_query.py family.ged --person "@I123@" --descendants
+
+# Earliest known Y-DNA and mtDNA ancestors of the home person / of named persons
+python tools/gedcom_query.py family.ged --eka
+python tools/gedcom_query.py family.ged --person "Luka Renko" "@I2@" --eka --any-place --csv
+python tools/gedcom_query.py family.ged --person "Luka Renko" --eka --last-surname
+
+# Whole direct paternal and maternal line
+python tools/gedcom_query.py family.ged --person "Luka Renko" --y-dna --mt-dna
 
 # List all families
 python tools/gedcom_query.py family.ged --family

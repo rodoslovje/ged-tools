@@ -17,6 +17,20 @@ Options:
     --surnames    Output unique surnames instead of full person rows.
     --location    With --surnames: also output the place of the oldest
                   (earliest birth year) occurrence of each surname.
+    --eka         Earliest known ancestor on the direct paternal line (father's
+                  father's ... = Y-DNA) and maternal line (mother's mother's ...
+                  = mtDNA): name, birth date and place, generations up.
+                  Start persons: the --person names, else the home person.
+                  Adopted/foster/step FAMC links are not followed; a missing
+                  birth date falls back to the baptism (CHR) date.
+    --y-dna       Print the whole direct paternal line (father's father's …)
+                  from the person (generation 0) up to the earliest known
+                  ancestor. Same start persons and rules as --eka.
+    --mt-dna      Same for the direct maternal line (mother's mother's …).
+    --last-surname
+                  With --eka/--y-dna/--mt-dna: stop at the earliest ancestor on each line who
+                  has a real surname (not empty, NN, XY, ??? …), skipping
+                  ancestors known only by a given name.
     --family      List all families: Husband Wife ⚭yyyy Place
     --home-person Print the home person (indicated by _STP tag in MacFamilyTree)
     --url [URL]   List INDI and FAM records whose subtree contains URL as a
@@ -47,7 +61,7 @@ Multiple input files may be passed (e.g. via a shell glob). For --sw they are
 combined into a single table; for other queries each file's output is preceded
 by a "=== filename ===" header.
 
-At least one of --person, --surnames, --family, --home-person, --url, --addr, --duplicate-url, --stat, or --sw must be specified.
+At least one of --person, --surnames, --eka, --y-dna, --mt-dna, --family, --home-person, --url, --addr, --duplicate-url, --stat, or --sw must be specified.
 
 Examples:
     python tools/gedcom_query.py family.ged --person
@@ -59,6 +73,11 @@ Examples:
     python tools/gedcom_query.py family.ged --surnames
     python tools/gedcom_query.py family.ged --surnames --location
     python tools/gedcom_query.py family.ged --person "Luka Renko" --ancestors --surnames --location --any-place
+    python tools/gedcom_query.py family.ged --eka
+    python tools/gedcom_query.py family.ged --person "Luka Renko" --eka --any-place
+    python tools/gedcom_query.py family.ged --person "Luka Renko" --eka --last-surname
+    python tools/gedcom_query.py family.ged --person "Luka Renko" --y-dna --mt-dna
+    python tools/gedcom_query.py family.ged --person "@I1@" "@I2@" --eka --id --csv
     python tools/gedcom_query.py family.ged --family
     python tools/gedcom_query.py family.ged --person --sort-date
     python tools/gedcom_query.py family.ged --family --sort-date
@@ -92,10 +111,10 @@ import gedcom.tags
 
 try:
     from tools.collation import sort_key
-    from tools.gedcom_cleaner import _repair_broken_lines
+    from tools.gedcom_cleaner import _is_name_placeholder, _repair_broken_lines
 except ImportError:  # run as a script: tools/ is on sys.path, the repo root is not
     from collation import sort_key
-    from gedcom_cleaner import _repair_broken_lines
+    from gedcom_cleaner import _is_name_placeholder, _repair_broken_lines
 
 # ---------------------------------------------------------------------------
 # Locale-aware collation key (č after c, š after s, ž after z)
@@ -537,6 +556,147 @@ def _collect_descendants(ptr_set: set[str], ptr_index) -> set[str]:
                     result.add(child_ptr)
                     queue.append(child_ptr)
     return result
+
+
+def _get_sex(indi_el) -> str:
+    """Return 'M', 'F' or '' from the SEX tag of an individual."""
+    for ch in indi_el.get_child_elements():
+        if ch.get_tag() == "SEX":
+            return (ch.get_value() or "").strip().upper()[:1]
+    return ""
+
+
+_NON_BIRTH_PEDI = frozenset({"adopted", "foster", "sealing", "step"})
+
+
+def _birth_parent(indi_el, parent_tag: str, ptr_index) -> str | None:
+    """Return the pointer of the biological HUSB/WIFE parent, or None.
+
+    FAMC links whose PEDI says adopted/foster/sealing/step are skipped, since
+    they carry no Y-DNA or mtDNA.
+    """
+    for ch in indi_el.get_child_elements():
+        if ch.get_tag() != "FAMC":
+            continue
+        pedi = next(
+            (
+                (sc.get_value() or "").strip().lower()
+                for sc in ch.get_child_elements()
+                if sc.get_tag() == "PEDI"
+            ),
+            "",
+        )
+        if pedi in _NON_BIRTH_PEDI:
+            continue
+        fam = ptr_index.get((ch.get_value() or "").strip())
+        if fam is None:
+            continue
+        for fch in fam.get_child_elements():
+            if fch.get_tag() == parent_tag:
+                ptr = (fch.get_value() or "").strip()
+                if ptr in ptr_index:
+                    return ptr
+    return None
+
+
+def _has_real_surname(indi_el) -> bool:
+    """True if the individual's surname is neither empty nor a placeholder
+    (NN, XY, ???, <private> …)."""
+    _, surn = _get_name(indi_el)
+    surn = surn.strip()
+    return bool(surn) and surn.lower() != "<private>" and not _is_name_placeholder(surn)
+
+
+_DNA_LINES = (
+    ("Y-DNA", gedcom.tags.GEDCOM_TAG_HUSBAND),
+    ("mtDNA", gedcom.tags.GEDCOM_TAG_WIFE),
+)
+
+
+def _line_chain(
+    start_ptr: str, parent_tag: str, ptr_index, need_surname: bool = False
+) -> list[str]:
+    """Pointers on the direct father (HUSB) or mother (WIFE) line, from
+    start_ptr (generation 0) up to the earliest known ancestor (last item).
+
+    Returns [] when the line is unknown: for Y-DNA, a female (or unknown-sex)
+    person with no known father does not carry it.
+
+    need_surname: cut the line at the earliest person who has a real surname
+    (dropping ancestors above known only by a given name); the line stays
+    whole when nobody on it has one.
+    """
+    chain = [start_ptr]
+    seen = {start_ptr}
+    while True:
+        parent = _birth_parent(ptr_index[chain[-1]], parent_tag, ptr_index)
+        if parent is None or parent in seen:
+            break
+        seen.add(parent)
+        chain.append(parent)
+    if need_surname:
+        last = next(
+            (g for g in range(len(chain) - 1, -1, -1)
+             if _has_real_surname(ptr_index[chain[g]])),
+            len(chain) - 1,
+        )
+        chain = chain[: last + 1]
+    if len(chain) == 1 and parent_tag == gedcom.tags.GEDCOM_TAG_HUSBAND:
+        if _get_sex(ptr_index[start_ptr]) != "M":
+            return []
+    return chain
+
+
+def _birth_info(el, any_place: bool) -> tuple[str, str]:
+    """(birth date, place); baptism date as 'bapt. …' when there is no birth date."""
+    birth, place = _get_event_date(el, gedcom.tags.GEDCOM_TAG_BIRTH)
+    if not birth:
+        birth, chr_place = _get_event_date(el, "CHR")
+        if birth:
+            birth = f"bapt. {birth}"
+            place = place or chr_place
+    if any_place and not place:
+        place = _get_place(el, "CHR", "RESI", gedcom.tags.GEDCOM_TAG_DEATH)
+    return birth, place
+
+
+def _line_rows(
+    start_ptrs,
+    ptr_index,
+    any_place: bool,
+    need_surname: bool = False,
+    lines: tuple[str, ...] = ("Y-DNA", "mtDNA"),
+    eka_only: bool = False,
+) -> list[tuple]:
+    """Rows (person, line, generation, given, surname, birth, place, ptr) for
+    each start person and each requested DNA line — the whole line, or only
+    its earliest known ancestor with eka_only. An unknown line gives one row
+    with generation ''."""
+
+    def _name_key(p):
+        given, surn = _get_name(ptr_index[p])
+        return (sort_key(surn), sort_key(given))
+
+    rows = []
+    for start in sorted(start_ptrs, key=_name_key):
+        sg, ss = _get_name(ptr_index[start])
+        start_name = f"{sg} {ss}".strip() or "?"
+        for line, tag in _DNA_LINES:
+            if line not in lines:
+                continue
+            chain = _line_chain(start, tag, ptr_index, need_surname)
+            if not chain:
+                rows.append((start_name, line, "", "", "", "", "", ""))
+                continue
+            gens = [len(chain) - 1] if eka_only else range(len(chain))
+            for gen in gens:
+                el = ptr_index[chain[gen]]
+                given, surn = _get_name(el)
+                birth, place = _birth_info(el, any_place)
+                rows.append(
+                    (start_name, line, gen, given, surn, birth, place, chain[gen])
+                )
+    return rows
 
 
 def _get_surname_location(start_el, surn: str, ptr_index, any_place: bool) -> str:
@@ -1130,6 +1290,10 @@ def query_file(
     any_place: bool,
     sort_by_date: bool,
     show_id: bool,
+    do_eka: bool = False,
+    eka_surname: bool = False,
+    do_y_line: bool = False,
+    do_mt_line: bool = False,
 ) -> None:
     parse_path, is_tmp = _transcode_to_utf8(input_path)
     try:
@@ -1199,6 +1363,107 @@ def query_file(
             rows = _person_rows(root_elements, any_place, home_ptrs, sort_by_date)
             _print_persons(rows)
 
+    dna_lines = tuple(
+        line for line, wanted in (("Y-DNA", do_y_line), ("mtDNA", do_mt_line)) if wanted
+    )
+    line_starts: set[str] = set()
+    if do_eka or dna_lines:
+        if ptr_filter is not None:
+            line_starts = ptr_filter
+        else:
+            line_starts = _find_home_persons(root_elements)
+            if not line_starts:
+                print(
+                    "WARNING: --eka/--y-dna/--mt-dna without --person names "
+                    "needs a home person (_STP tag)",
+                    file=sys.stderr,
+                )
+
+    if do_eka and line_starts:
+        if not first_section and not use_csv:
+            print()
+        first_section = False
+        rows = _line_rows(
+            line_starts, ptr_index, any_place, eka_surname, eka_only=True
+        )
+        if use_csv:
+            header = ["Person", "Line", "Name", "Surname", "Birth", "Place", "Generations"]
+            if show_id:
+                header.insert(2, "ID")
+            if multi:
+                header.insert(0, "File")
+            out.writerow(header)
+            for start_name, line, gen, given, surn, birth, place, ptr in rows:
+                fields = [start_name, line, given, surn, birth, place, gen]
+                if show_id:
+                    fields.insert(2, ptr)
+                if multi:
+                    fields.insert(0, os.path.basename(input_path))
+                out.writerow(fields)
+        else:
+            multi_start = len(line_starts) > 1
+            prev = None
+            for start_name, line, gen, given, surn, birth, place, ptr in rows:
+                if multi_start and start_name != prev:
+                    if prev is not None:
+                        print()
+                    print(f"{start_name}:")
+                    prev = start_name
+                indent = "  " if multi_start else ""
+                if gen == "":
+                    print(f"{indent}{line}  (none)")
+                    continue
+                parts = [f"{indent}{line} "]
+                if show_id:
+                    parts.append(ptr)
+                parts.append(f"{given} {surn}".strip() or "?")
+                if birth:
+                    parts.append(f"*{birth}")
+                if place:
+                    parts.append(place)
+                parts.append(f"({gen} gen.)")
+                print(" ".join(parts))
+
+    if dna_lines and line_starts:
+        if not first_section and not use_csv:
+            print()
+        first_section = False
+        rows = _line_rows(line_starts, ptr_index, any_place, eka_surname, dna_lines)
+        if use_csv:
+            header = ["Person", "Line", "Generation", "Name", "Surname", "Birth", "Place"]
+            if show_id:
+                header.insert(3, "ID")
+            if multi:
+                header.insert(0, "File")
+            out.writerow(header)
+            for start_name, line, gen, given, surn, birth, place, ptr in rows:
+                fields = [start_name, line, gen, given, surn, birth, place]
+                if show_id:
+                    fields.insert(3, ptr)
+                if multi:
+                    fields.insert(0, os.path.basename(input_path))
+                out.writerow(fields)
+        else:
+            prev = None
+            for start_name, line, gen, given, surn, birth, place, ptr in rows:
+                if (start_name, line) != prev:
+                    if prev is not None:
+                        print()
+                    print(f"{line} line of {start_name}:")
+                    prev = (start_name, line)
+                if gen == "":
+                    print("  (none)")
+                    continue
+                parts = [f"{gen:>4}"]
+                if show_id:
+                    parts.append(ptr)
+                parts.append(f"{given} {surn}".strip() or "?")
+                if birth:
+                    parts.append(f"*{birth}")
+                if place:
+                    parts.append(place)
+                print(" ".join(parts))
+
     if do_surnames:
         first_section = False
         rows = _surname_rows(
@@ -1221,6 +1486,9 @@ def query_file(
     if (
         person_queries is not None
         and not do_surnames
+        and not do_eka
+        and not do_y_line
+        and not do_mt_line
         and url_pattern is None
         and addr_pattern is None
     ):
@@ -1516,6 +1784,33 @@ def main() -> None:
         action="store_true",
         help="With --surnames: output the place of the oldest occurrence of each surname",
     )
+    arg_parser.add_argument(
+        "--eka",
+        action="store_true",
+        help="Earliest known ancestor on the direct paternal (Y-DNA) and maternal "
+        "(mtDNA) line of each --person (default: the home person)",
+    )
+    arg_parser.add_argument(
+        "--y-dna",
+        action="store_true",
+        dest="y_dna",
+        help="Print the whole direct paternal line (father's father's …) of each "
+        "--person (default: the home person) up to the earliest known ancestor",
+    )
+    arg_parser.add_argument(
+        "--mt-dna",
+        action="store_true",
+        dest="mt_dna",
+        help="Print the whole direct maternal line (mother's mother's …) of each "
+        "--person (default: the home person) up to the earliest known ancestor",
+    )
+    arg_parser.add_argument(
+        "--last-surname",
+        action="store_true",
+        dest="last_surname",
+        help="With --eka/--y-dna/--mt-dna: stop at the earliest ancestor on each line who has a "
+        "real surname (skip given-name-only / NN ancestors)",
+    )
     arg_parser.add_argument("--family", action="store_true", help="List all families")
     arg_parser.add_argument(
         "--home-person",
@@ -1595,9 +1890,12 @@ def main() -> None:
         and not args.stat
         and not args.sw
         and not args.home_person
+        and not args.eka
+        and not args.y_dna
+        and not args.mt_dna
     ):
         arg_parser.error(
-            "at least one of --person, --surnames, --family, --home-person, --url, --addr, --duplicate-url, --stat, or --sw must be specified"
+            "at least one of --person, --surnames, --family, --home-person, --eka, --y-dna, --mt-dna, --url, --addr, --duplicate-url, --stat, or --sw must be specified"
         )
     if (args.ancestors or args.descendants or args.bloodline) and not (
         args.person and len(args.person) > 0
@@ -1605,6 +1903,8 @@ def main() -> None:
         arg_parser.error(
             "--ancestors/--descendants/--bloodline require --person with at least one name"
         )
+    if args.last_surname and not (args.eka or args.y_dna or args.mt_dna):
+        arg_parser.error("--last-surname requires --eka, --y-dna, or --mt-dna")
     if args.location and not args.surnames:
         arg_parser.error("--location requires --surnames")
     if args.search_events and args.url is None:
@@ -1614,9 +1914,16 @@ def main() -> None:
     ):
         arg_parser.error("--sort-date requires --person, --home-person, or --family")
     if args.show_id and not (
-        args.person is not None or args.family or args.home_person
+        args.person is not None
+        or args.family
+        or args.home_person
+        or args.eka
+        or args.y_dna
+        or args.mt_dna
     ):
-        arg_parser.error("--id requires --person, --home-person, or --family")
+        arg_parser.error(
+            "--id requires --person, --home-person, --eka, --y-dna, --mt-dna, or --family"
+        )
 
     if args.sw:
         software_query(args.input, args.csv)
@@ -1648,6 +1955,10 @@ def main() -> None:
             args.any_place,
             args.sort_date,
             args.show_id,
+            args.eka,
+            args.last_surname,
+            args.y_dna,
+            args.mt_dna,
         )
 
 
