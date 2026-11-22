@@ -877,19 +877,29 @@ def needs_processing(input_path, *json_paths):
     return False
 
 
-def _process_one_file(filename, full_mode, contributors, input_dir, output_dir):
+def _process_one_file(filename, full_mode, contributors, input_dir, output_dir,
+                      persons_only=False):
     """Process a single GED file. Returns (metadata_entry_or_None, log_lines).
+
+    persons_only: for a source GEDCOM (e.g. a list of war victims) whose
+    families only exist to name a record's parents. No families JSON is
+    written, only persons with an event or a link become records (the
+    event-less relatives are dropped), and the relatives in parents_list /
+    partners_list carry no id, since they have no record of their own.
 
     All output is collected into log_lines instead of printed directly, so
     callers can print it without interleaving with other workers.
     """
     log = []
 
+    # Tree files are named after a surname and normalised to "Novak-Kos";
+    # a source's name is curated (e.g. "SIstory-WW2-military", whose
+    # lowercase suffix the index keys on), so it is taken as written.
+    stem = os.path.splitext(filename)[0]
     contributor_id = unicodedata.normalize(
         "NFC",
-        "-".join(
-            part.lower().capitalize()
-            for part in os.path.splitext(filename)[0].split("-")
+        stem if persons_only else "-".join(
+            part.lower().capitalize() for part in stem.split("-")
         ),
     )
     input_path = os.path.join(input_dir, filename)
@@ -897,14 +907,16 @@ def _process_one_file(filename, full_mode, contributors, input_dir, output_dir):
     families_output_path = os.path.join(output_dir, f"{contributor_id}-families.json")
 
     # --- Update mode: skip if JSON is already up to date ---
-    if not full_mode and not needs_processing(
-        input_path, persons_output_path, families_output_path
-    ):
+    json_paths = [persons_output_path] if persons_only else [
+        persons_output_path, families_output_path]
+    if not full_mode and not needs_processing(input_path, *json_paths):
         try:
             with open(persons_output_path, encoding="utf-8") as f:
                 persons_data_skip = json.load(f)
-            with open(families_output_path, encoding="utf-8") as f:
-                families_data_skip = json.load(f)
+            families_data_skip = []
+            if not persons_only:
+                with open(families_output_path, encoding="utf-8") as f:
+                    families_data_skip = json.load(f)
             ged_mtime = datetime.fromtimestamp(os.path.getmtime(input_path)).isoformat()
             meta = {
                 "contributor": contributor_id,
@@ -1342,6 +1354,19 @@ def _process_one_file(filename, full_mode, contributors, input_dir, output_dir):
     families_before = len(families_data)
     families_data = [r for r in families_data if not _is_placeholder_family(r)]
 
+    if persons_only:
+        families_data = []
+        def _has_event_or_link(r):
+            return bool(r.get("links")) or any(
+                v for key in ("birth", "death", "baptism", "burial")
+                for v in r.get(key, {}).values()
+            )
+        persons_data = [r for r in persons_data if _has_event_or_link(r)]
+        for r in persons_data:
+            for key in ("parents_list", "partners_list"):
+                for rel in r.get(key, []):
+                    rel.pop("id", None)
+
     filtered_persons = persons_before - len(persons_data)
     filtered_families = families_before - len(families_data)
     filtered_count = filtered_persons + filtered_families
@@ -1374,9 +1399,13 @@ def _process_one_file(filename, full_mode, contributors, input_dir, output_dir):
         json.dump(persons_data, f, ensure_ascii=False, indent=4)
     os.utime(persons_output_path, (ged_mtime, ged_mtime))
 
-    with open(families_output_path, "w", encoding="utf-8") as f:
-        json.dump(families_data, f, ensure_ascii=False, indent=4)
-    os.utime(families_output_path, (ged_mtime, ged_mtime))
+    if persons_only:
+        if os.path.exists(families_output_path):
+            os.remove(families_output_path)
+    else:
+        with open(families_output_path, "w", encoding="utf-8") as f:
+            json.dump(families_data, f, ensure_ascii=False, indent=4)
+        os.utime(families_output_path, (ged_mtime, ged_mtime))
 
     links_count = sum(1 for r in persons_data if r.get("links")) + sum(
         1 for r in families_data if r.get("links")
@@ -1427,7 +1456,20 @@ def main():
         "Match by basename, case-insensitive, with or without .ged "
         "extension (e.g. --force Artel Renko). Other files still follow --mode.",
     )
+    parser.add_argument(
+        "--input-dir",
+        default=INPUT_DIR,
+        metavar="DIR",
+        help=f"Directory of .ged files to convert (default: {INPUT_DIR}).",
+    )
+    parser.add_argument(
+        "--persons-only",
+        action="store_true",
+        help="Source GEDCOMs: write no families JSON, keep only persons with "
+        "an event or a link, and list relatives without an id.",
+    )
     args = parser.parse_args()
+    input_dir = args.input_dir
     full_mode = args.mode == "full"
 
     print(
@@ -1444,8 +1486,8 @@ def main():
         print(f"Created output directory: {OUTPUT_DIR}", file=sys.stderr)
 
     # Check if the input directory exists.
-    if not os.path.isdir(INPUT_DIR):
-        print(f"Error: Input directory '{INPUT_DIR}' not found.", file=sys.stderr)
+    if not os.path.isdir(input_dir):
+        print(f"Error: Input directory '{input_dir}' not found.", file=sys.stderr)
         print(
             "Please create it and place your GEDCOM (.ged) files inside.",
             file=sys.stderr,
@@ -1457,14 +1499,14 @@ def main():
     gedcom_files = sorted(
         [
             unicodedata.normalize("NFC", f)
-            for f in os.listdir(INPUT_DIR)
+            for f in os.listdir(input_dir)
             if f.lower().endswith(".ged")
         ],
         key=sort_key,
     )
 
     if not gedcom_files:
-        print(f"No GEDCOM files found in '{INPUT_DIR}'.", file=sys.stderr)
+        print(f"No GEDCOM files found in '{input_dir}'.", file=sys.stderr)
         return
 
     # Resolve --force entries to actual filenames (basename, case-insensitive,
@@ -1481,12 +1523,12 @@ def main():
             actual = by_lower.get(stem)
             if actual:
                 forced_files.add(actual)
-                path = os.path.join(INPUT_DIR, actual)
+                path = os.path.join(input_dir, actual)
                 new_mtime = os.path.getmtime(path) + 1
                 os.utime(path, (new_mtime, new_mtime))
             else:
                 print(
-                    f"Warning: --force '{entry}' did not match any file in {INPUT_DIR}",
+                    f"Warning: --force '{entry}' did not match any file in {input_dir}",
                     file=sys.stderr,
                 )
 
@@ -1502,8 +1544,9 @@ def main():
                 filename,
                 full_mode or filename in forced_files,
                 contributors,
-                INPUT_DIR,
+                input_dir,
                 OUTPUT_DIR,
+                args.persons_only,
             ): filename
             for filename in gedcom_files
         }

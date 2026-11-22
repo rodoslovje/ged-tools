@@ -1,5 +1,5 @@
 # STATUS — ged-tools
-_Updated 2026-11-18_
+_Updated 2026-11-22_
 
 Python GEDCOM tools (see README). Last work: `source_unit` (parish / cemetery place) on Matricula + Geneanet records (24. 10.), `narrative_to_gedcom` (Slovenian narrative PDF → GEDCOM), Geneanet cemeteries per contributor, name placeholders (8.–11. 9.).
 
@@ -11,6 +11,7 @@ Python GEDCOM tools (see README). Last work: `source_unit` (parish / cemetery pl
 - [ ] Rebuild index JSON for trees cleaned after 8. 9. (Ivanc, Košir, Mali, Renko, Lutman …) so placeholder-only families drop out (`--mode full` or `--force`)
 
 **Decided**
+- Source GEDCOMs (SIstory WW2 victims, `data/sistory/`) bypass `gedcom_cleaner` and go through `gedcom_to_json --input-dir data/sistory --persons-only`: persons only, parents kept in `parents_list` without id, file stem used as written (`SIstory-WW2-military`)
 - `gedcom_query --eka` / `--y-dna` / `--mt-dna` (whole line): walks HUSB (Y-DNA) / WIFE (mtDNA) through FAMC, skipping PEDI adopted/foster/sealing/step; start = named `--person`s, else home person (_STP); no birth date → CHR date shown as `bapt. …`; `--last-surname` stops at the earliest line ancestor with a real surname (`_is_name_placeholder` from the cleaner), else plain EKA
 - `gedcom_to_json` drops families where every spouse and child is a placeholder (`<private>`, bare NN, missing), the marriage is empty/`<private>` and there are no links. `fam_partner_private` keeps such FAMs redacted for webtrees (since cf400ef), which bloated the index (Kovačič 40 405 → 24 234 families)
 - `gedcom_to_json` passes DATE values through verbatim; `extract_year` (partner order, estimated birth year) prefers a 4-digit year, takes a 3-digit year only as a whole token, B.C. → negative, non-Gregorian/Julian calendars → None. Output sort stays on the raw date text

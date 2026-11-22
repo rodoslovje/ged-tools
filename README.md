@@ -339,6 +339,9 @@ python tools/gedcom_to_json.py [OPTIONS]
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `--mode update\|full` | `update` (default): skip files whose JSON output is already up to date. `full`: process all files and overwrite existing JSON. |
 | `--workers N`         | Number of parallel workers (default: 16)                                                                                       |
+| `--force FILE ...`    | Rebuild these files even if their JSON is up to date (basename, case-insensitive, `.ged` optional).                            |
+| `--input-dir DIR`     | Read `.ged` files from DIR instead of `data/filtered/`.                                                                        |
+| `--persons-only`      | For a source GEDCOM (not a family tree): no families JSON, only persons with an event or link, relatives listed without an id, contributor name taken from the file name as written. |
 
 ### Examples
 
@@ -351,6 +354,16 @@ python tools/gedcom_to_json.py --mode full
 
 # Full rebuild with limited parallelism
 python tools/gedcom_to_json.py --mode full --workers 4
+```
+
+A source published as GEDCOM, such as the SIstory list of WW2 victims, skips
+`gedcom_cleaner` (its privacy transformers would hide the undated parents) and
+is converted straight from its own directory. The file name is the contributor
+name, suffix included:
+
+```bash
+python tools/gedcom_to_json.py --input-dir data/sistory --persons-only
+# data/sistory/SIstory-WW2-military.ged → data/output/SIstory-WW2-military-persons.json
 ```
 
 ---

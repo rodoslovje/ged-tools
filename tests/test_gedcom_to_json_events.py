@@ -287,3 +287,55 @@ def test_placeholder_family_dropped(record):
 ])
 def test_family_with_searchable_data_kept(record):
     assert not _is_placeholder_family(record)
+
+
+# ---------------------------------------------------------------------------
+# --persons-only: a source GEDCOM whose families only name a record's parents
+# ---------------------------------------------------------------------------
+
+_SOURCE_GED = """\
+    0 HEAD
+    0 @S1@ SOUR
+    1 TITL Smrtne žrtve
+    0 @O1@ INDI
+    1 NAME Tomaž /Novak/
+    1 SEX M
+    1 FAMS @F1@
+    0 @M1@ INDI
+    1 NAME Marija /Kos/
+    1 SEX F
+    1 FAMS @F1@
+    0 @I1@ INDI
+    1 NAME Jože /Novak/
+    1 SEX M
+    1 DEAT
+    2 DATE JUN 1945
+    1 FAMC @F1@
+    1 SOUR @S1@
+    2 PAGE https://www.sistory.si/ww2/ABC
+    0 @F1@ FAM
+    1 HUSB @O1@
+    1 WIFE @M1@
+    1 CHIL @I1@
+    0 TRLR
+"""
+
+
+def test_persons_only_keeps_records_and_names_parents_without_id():
+    import json
+    from tools import gedcom_to_json as g
+    with tempfile.TemporaryDirectory() as in_dir, tempfile.TemporaryDirectory() as out_dir:
+        with open(os.path.join(in_dir, "SIstory-WW2-military.ged"), "w", encoding="utf-8") as f:
+            f.write(textwrap.dedent(_SOURCE_GED))
+        meta, _ = g._process_one_file(
+            "SIstory-WW2-military.ged", True, {}, in_dir, out_dir, persons_only=True)
+        assert sorted(os.listdir(out_dir)) == ["SIstory-WW2-military-persons.json"]
+        with open(os.path.join(out_dir, "SIstory-WW2-military-persons.json"), encoding="utf-8") as f:
+            persons = json.load(f)
+    assert meta["contributor"] == "SIstory-WW2-military"
+    assert meta["families_count"] == 0
+    assert [p["id"] for p in persons] == ["@I1@"]
+    assert persons[0]["links"] == ["https://www.sistory.si/ww2/ABC"]
+    assert [(p["name"], p["surname"]) for p in persons[0]["parents_list"]] == [
+        ("Tomaž", "Novak"), ("Marija", "Kos")]
+    assert all("id" not in p for p in persons[0]["parents_list"])
