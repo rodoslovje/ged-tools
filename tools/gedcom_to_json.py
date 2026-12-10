@@ -169,9 +169,22 @@ DLIB_RE = re.compile(r"https?://(?:www\.)?dlib\.si/[^\"\s<]+")
 SLOVENSKA_BIOGRAFIJA_RE = re.compile(
     r"https?://(?:www\.)?slovenska-biografija\.si/(?:oseba|rodbina)/sbi\d+/?"
 )
+# Arolsen Archives online archive: a document, an archival unit (e.g. a prisoner's
+# personal file) or a name search. The archive has no record of a person, so a
+# name search is the nearest thing to a list of all documents about someone.
+# The first path segment is the page language (the archive has /de/ and /en/);
+# any two-letter code is accepted, and _dedup_links treats the variants as one link.
+AROLSEN_RE = re.compile(
+    r"https?://collections\.arolsen-archives\.org/[a-z]{2}/"
+    r"(?:(?:document|archive)/[^\"\s<]+|search\?s=[^\"\s<&]+)"
+)
+AROLSEN_SEARCH_RE = re.compile(
+    r"https?://collections\.arolsen-archives\.org/[a-z]{2}/search\?s="
+)
 
 
 _MATRICULA_LANG_RE = re.compile(r"(https://data\.matricula-online\.eu/)[a-z]{2}(/)")
+_AROLSEN_LANG_RE = re.compile(r"https?://(collections\.arolsen-archives\.org/)[a-z]{2}(/)")
 
 
 def _normalize_matricula_url(url):
@@ -196,6 +209,8 @@ def _link_sort_key(url):
         return 6
     if SLOVENSKA_BIOGRAFIJA_RE.search(url):
         return 7
+    if AROLSEN_SEARCH_RE.search(url):
+        return 9
     return 8
 
 
@@ -203,11 +218,16 @@ def _dedup_links(links):
     """Deduplicate and sort links. Matricula URLs differing only in language code
     (e.g. /en/ vs /sl/) are treated as the same link; the last occurrence is kept
     so that explicitly written URLs (from NOTEs) override template-derived ones.
-    Links are sorted by category: Matricula, FamilySearch, SiStory Census, SiStory, Geneanet Cemetery, Other Cemeteries, Slovenska biografija, Others.
+    The same holds for Arolsen Archives URLs (/de/ vs /en/, also http vs https and
+    a trailing slash): one record or name search is one link, the last occurrence kept.
+    Links are sorted by category: Matricula, FamilySearch, SiStory Census, SiStory, Geneanet Cemetery, Other Cemeteries, Slovenska biografija, Others, Arolsen Archives name search.
+    Links of one category keep the order they have in the GEDCOM.
     """
     seen = {}
     for url in links:
         key = _MATRICULA_LANG_RE.sub(r"\1*\2", url)
+        if _AROLSEN_LANG_RE.match(key):
+            key = _AROLSEN_LANG_RE.sub(r"\1*\2", key).rstrip("/")
         seen[key] = url  # last wins
     return sorted(seen.values(), key=_link_sort_key)
 
@@ -265,6 +285,7 @@ def _find_all_links(text):
         FAMILYSEARCH_RE,
         DLIB_RE,
         SLOVENSKA_BIOGRAFIJA_RE,
+        AROLSEN_RE,
     ):
         for m in pattern.finditer(text):
             url = m.group().rstrip(".,;)")
@@ -446,12 +467,14 @@ def _determine_link_type(url, context=None):
         return []
 
     # FamilySearch and dLib.si links cannot be reliably typed by page fetch, and a
-    # Slovenska biografija entry is about the whole person, not one event.
+    # Slovenska biografija entry is about the whole person, not one event; so are an
+    # Arolsen Archives document, personal file and name search.
     # Return [] so they are kept on whichever event they were placed in the GEDCOM.
     if (
         FAMILYSEARCH_RE.search(url)
         or DLIB_RE.search(url)
         or SLOVENSKA_BIOGRAFIJA_RE.search(url)
+        or AROLSEN_RE.search(url)
     ):
         return []
 
