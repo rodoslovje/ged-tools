@@ -111,3 +111,108 @@ def test_slovenska_biografija_sorted_after_records_before_others():
     dlib = "https://www.dlib.si/details/URN:NBN:SI:DOC-ABC123"
     grave = "https://www.findagrave.com/memorial/12345/ivan-cankar"
     assert _dedup_links([dlib, _SBI, grave, _MATRICULA]) == [_MATRICULA, grave, _SBI, dlib]
+
+
+# ---------------------------------------------------------------------------
+# Arolsen Archives: document, archival unit (personal file) and name search
+# ---------------------------------------------------------------------------
+
+_AROLSEN = "https://collections.arolsen-archives.org"
+_AROLSEN_FILE = f"{_AROLSEN}/en/archive/1-1-6-2_01010602-047-482"
+_AROLSEN_DOC = f"{_AROLSEN}/en/document/130432394"
+_AROLSEN_SEARCH = f"{_AROLSEN}/en/search?s=Fettich%20Otto"
+
+
+def test_arolsen_source_pages_are_person_links_in_gedcom_order(no_http):
+    persons = _persons(f"""\
+        0 HEAD
+        0 @S1@ SOUR
+        1 TITL Arolsen Archives - Online Archive
+        1 PUBL {_AROLSEN}/
+        0 @I1@ INDI
+        1 NAME Otto /Fettich/
+        1 BIRT
+        2 DATE 1 JUN 1885
+        2 PLAC Ljubljana
+        2 NOTE Kraj rojstva v viru: Laibach
+        1 DEAT
+        2 DATE 27 JAN 1945
+        2 PLAC Dachau
+        1 SOUR @S1@
+        2 PAGE {_AROLSEN_FILE}
+        1 SOUR @S1@
+        2 PAGE {_AROLSEN_DOC}
+        1 SOUR @S1@
+        2 PAGE {_AROLSEN_SEARCH}
+        0 TRLR
+    """)
+    assert [p["id"] for p in persons] == ["@I1@"]
+    assert persons[0]["links"] == [_AROLSEN_FILE, _AROLSEN_DOC, _AROLSEN_SEARCH]
+    assert persons[0]["birth"] == {"date": "1 JUN 1885", "place": "Ljubljana"}
+    assert no_http == []
+
+
+def test_arolsen_link_keeps_person_without_any_event(no_http):
+    """A list entry with a name only: the link is all there is, and it keeps the person."""
+    persons = _persons(f"""\
+        0 HEAD
+        0 @S1@ SOUR
+        1 TITL Arolsen Archives - Online Archive
+        0 @I1@ INDI
+        1 NAME Ana /Primer/
+        1 SOUR @S1@
+        2 PAGE {_AROLSEN}/en/document/123456
+        0 TRLR
+    """)
+    assert [p["id"] for p in persons] == ["@I1@"]
+    assert persons[0]["links"] == [f"{_AROLSEN}/en/document/123456"]
+    assert no_http == []
+
+
+def test_arolsen_url_in_note(no_http):
+    persons = _persons(f"""\
+        0 HEAD
+        0 @I1@ INDI
+        1 NAME Otto /Fettich/
+        1 SEX M
+        1 NOTE Osebni dosje iz Dachaua ({_AROLSEN_FILE}).
+        0 TRLR
+    """)
+    assert persons[0]["links"] == [_AROLSEN_FILE]
+    assert no_http == []
+
+
+@pytest.mark.parametrize(
+    "text, links",
+    [
+        (_AROLSEN_FILE, [_AROLSEN_FILE]),
+        (f"Vir: {_AROLSEN_DOC}, Arolsen Archives", [_AROLSEN_DOC]),
+        (f"{_AROLSEN}/de/document/10042438", [f"{_AROLSEN}/de/document/10042438"]),
+        (f"{_AROLSEN_FILE} in {_AROLSEN_DOC}.", [_AROLSEN_FILE, _AROLSEN_DOC]),
+        (f"{_AROLSEN_DOC} {_AROLSEN_DOC}", [_AROLSEN_DOC]),
+        (_AROLSEN_SEARCH, [_AROLSEN_SEARCH]),
+        (f"{_AROLSEN}/en/search?s=%C5%BDu%C5%BEek%20%C4%8Crt", [f"{_AROLSEN}/en/search?s=%C5%BDu%C5%BEek%20%C4%8Crt"]),
+        # the archive itself and its pages that show no record or search result
+        (f"{_AROLSEN}/", []),
+        (f"{_AROLSEN}/en/archive", []),
+        (f"{_AROLSEN}/en/search", []),
+        (f"{_AROLSEN}/en/help", []),
+        ("https://arolsen-archives.org/en/search-explore/", []),
+    ],
+)
+def test_find_all_links_arolsen(text, links):
+    assert _find_all_links(text) == links
+
+
+@pytest.mark.parametrize("url", [_AROLSEN_FILE, _AROLSEN_DOC, _AROLSEN_SEARCH])
+def test_arolsen_link_type_is_not_fetched(url, no_http):
+    assert _determine_link_type(url) == []
+    assert no_http == []
+
+
+def test_arolsen_name_search_sorts_last_and_records_keep_their_order():
+    dlib = "https://www.dlib.si/details/URN:NBN:SI:DOC-ABC123"
+    # file and documents sort with other sources, in the order given; the search goes after everything
+    assert _dedup_links([_AROLSEN_SEARCH, _AROLSEN_FILE, dlib, _AROLSEN_DOC, _SBI, _MATRICULA]) == [
+        _MATRICULA, _SBI, _AROLSEN_FILE, dlib, _AROLSEN_DOC, _AROLSEN_SEARCH,
+    ]
