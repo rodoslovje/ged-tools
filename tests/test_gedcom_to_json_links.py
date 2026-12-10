@@ -216,3 +216,66 @@ def test_arolsen_name_search_sorts_last_and_records_keep_their_order():
     assert _dedup_links([_AROLSEN_SEARCH, _AROLSEN_FILE, dlib, _AROLSEN_DOC, _SBI, _MATRICULA]) == [
         _MATRICULA, _SBI, _AROLSEN_FILE, dlib, _AROLSEN_DOC, _AROLSEN_SEARCH,
     ]
+
+
+# The archive's pages exist in German and English: /de/… and /en/… are the same record.
+
+_AROLSEN_FILE_DE = f"{_AROLSEN}/de/archive/1-1-6-2_01010602-047-482/"
+_AROLSEN_DOC_DE = f"{_AROLSEN}/de/document/130432394"
+_AROLSEN_SEARCH_DE = f"{_AROLSEN}/de/search?s=Fettich%20Otto"
+
+
+@pytest.mark.parametrize("url", [
+    _AROLSEN_FILE_DE,
+    _AROLSEN_DOC_DE,
+    _AROLSEN_SEARCH_DE,
+    f"{_AROLSEN}/fr/document/130432394",          # a language the archive may add later
+    "http://collections.arolsen-archives.org/de/document/130432394",
+])
+def test_arolsen_any_language_is_recognised_and_not_fetched(url, no_http):
+    assert _find_all_links(f"Vir: {url} (Arolsen Archives)") == [url]
+    assert _determine_link_type(url) == []
+    assert no_http == []
+
+
+@pytest.mark.parametrize(
+    "links, kept",
+    [
+        # the same record in two languages is one link; the last occurrence is kept
+        ([_AROLSEN_DOC, _AROLSEN_DOC_DE], [_AROLSEN_DOC_DE]),
+        ([_AROLSEN_DOC_DE, _AROLSEN_DOC], [_AROLSEN_DOC]),
+        ([_AROLSEN_FILE_DE, _AROLSEN_FILE], [_AROLSEN_FILE]),          # also with a trailing slash
+        ([_AROLSEN_SEARCH, _AROLSEN_SEARCH_DE], [_AROLSEN_SEARCH_DE]),
+        (["http://collections.arolsen-archives.org/de/document/130432394", _AROLSEN_DOC], [_AROLSEN_DOC]),
+        # different records stay apart, in the order given, whatever their language
+        ([_AROLSEN_FILE_DE, _AROLSEN_DOC, f"{_AROLSEN}/de/document/9926297"],
+         [_AROLSEN_FILE_DE, _AROLSEN_DOC, f"{_AROLSEN}/de/document/9926297"]),
+        # a German name search still goes last
+        ([_AROLSEN_SEARCH_DE, _AROLSEN_DOC_DE, _AROLSEN_FILE], [_AROLSEN_DOC_DE, _AROLSEN_FILE, _AROLSEN_SEARCH_DE]),
+    ],
+)
+def test_arolsen_language_variants_are_one_link(links, kept):
+    assert _dedup_links(links) == kept
+
+
+def test_arolsen_language_variants_on_one_person(no_http):
+    persons = _persons(f"""\
+        0 HEAD
+        0 @S1@ SOUR
+        1 TITL Arolsen Archives - Online Archive
+        0 @I1@ INDI
+        1 NAME Otto /Fettich/
+        1 BIRT
+        2 DATE 1 JUN 1885
+        1 SOUR @S1@
+        2 PAGE {_AROLSEN_FILE_DE}
+        1 SOUR @S1@
+        2 PAGE {_AROLSEN_SEARCH_DE}
+        1 NOTE Osebni dosje: {_AROLSEN_FILE}
+        0 TRLR
+    """)
+    links = persons[0]["links"]
+    assert len(links) == 2
+    assert links[0] in (_AROLSEN_FILE, _AROLSEN_FILE_DE)
+    assert links[1] == _AROLSEN_SEARCH_DE
+    assert no_http == []
