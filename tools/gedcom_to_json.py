@@ -5,7 +5,9 @@ import os
 import sys
 import json
 import re
+import threading
 import time
+import urllib.error
 import urllib.request
 import unicodedata
 import ssl
@@ -409,6 +411,16 @@ _BROKEN_CACHE = (
     set()
 )  # persisted 404s — not re-fetched until "broken" entry removed from cache
 
+# Link pages are fetched politely: one request at a time across all worker
+# threads, FETCH_INTERVAL seconds apart. REFUSED_LIMIT refusals (403/429) in a
+# row end fetching for the run, since hammering a server that is blocking us
+# only extends the block.
+FETCH_INTERVAL = 1.0
+REFUSED_LIMIT = 3
+CACHE_SAVE_EVERY = 25  # write the cache this often, so an aborted run keeps it
+_FETCH_LOCK = threading.Lock()
+_FETCH_STATE = {"last": 0.0, "refused": 0, "stopped": False, "new": 0}
+
 
 def load_url_cache():
     global _URL_CACHE, _BROKEN_CACHE
@@ -435,8 +447,11 @@ def save_url_cache():
         combined = dict(_URL_CACHE)
         for url in _BROKEN_CACHE:
             combined[url] = "broken"
-        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+        # Write beside the cache and swap, so an interrupted run cannot truncate it.
+        tmp = CACHE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(combined, f, indent=4)
+        os.replace(tmp, CACHE_FILE)
     except Exception as e:
         print(f"Warning: Could not save URL cache: {e}", file=sys.stderr)
 
@@ -469,20 +484,99 @@ def _determine_link_type(url, context=None):
     if "MKR" in _url_upper or "MKK" in _url_upper:
         return ["birth"]
 
-    if base_url in _BROKEN_CACHE:
-        return []
+    cached = _cached_link_type(base_url)
+    if cached is not None:
+        return cached
 
+    # One request at a time, for all worker threads: the files are converted in
+    # parallel, and unthrottled parallel requests are what gets us a 403.
+    with _FETCH_LOCK:
+        # Another thread may have resolved this book while we waited.
+        cached = _cached_link_type(base_url)
+        if cached is not None:
+            return cached
+        if _FETCH_STATE["stopped"]:
+            return []
+        return _fetch_link_type(url, base_url, context)
+
+
+_BIRTH_KW = [
+    "taufbuch",
+    "krstna knjiga",
+    "krsti",
+    "taufen",
+    "baptisms",
+    "baptismal register",
+]
+_DEATH_KW = [
+    "sterbebuch",
+    "mrliška knjiga",
+    "mrliči",
+    "sterbefälle",
+    "deaths",
+    "burial register",
+    "burials",
+]
+_MARRIAGE_KW = [
+    "trauungsbuch",
+    "poročna knjiga",
+    "poroke",
+    "trauungen",
+    "kopulationsbuch",
+    "marriages",
+    "marriage register",
+]
+
+
+def _link_types_in(text):
+    types = []
+    if any(kw in text for kw in _BIRTH_KW):
+        types.append("birth")
+    if any(kw in text for kw in _DEATH_KW):
+        types.append("death")
+    if any(kw in text for kw in _MARRIAGE_KW):
+        types.append("marriage")
+    return types
+
+
+def _classify_book_page(html):
+    """Record type(s) of a register book page, from its (lower-cased) HTML."""
+    # Extract headings and title to avoid matching sidebar navigation lists
+    headings = re.findall(
+        r"<title>(.*?)</title>|<h\d[^>]*>(.*?)</h\d>", html, flags=re.DOTALL
+    )
+    types = _link_types_in(" ".join([m[0] or m[1] for m in headings]))
+    # If headings didn't yield anything, try the whole HTML but strip <a> tags
+    # to avoid the navigation menu containing all book types
+    if not types:
+        types = _link_types_in(re.sub(r"<a\s+[^>]*>.*?</a>", "", html, flags=re.DOTALL))
+    return types
+
+
+def _cached_link_type(base_url):
+    """Known answer for a book URL, or None when it still has to be fetched."""
+    if base_url in _BROKEN_CACHE or base_url in _ERROR_CACHE:
+        return []
     if base_url in _URL_CACHE:
         val = _URL_CACHE[base_url]
-        if isinstance(val, list):
-            return val
-        elif isinstance(val, str):
-            return [val]
+        return val if isinstance(val, list) else [val]
+    return None
 
-    if base_url in _ERROR_CACHE:
-        return []
 
+def _wait_for_fetch_slot():
+    """Keep at least FETCH_INTERVAL seconds between two requests."""
+    wait = _FETCH_STATE["last"] + FETCH_INTERVAL - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    _FETCH_STATE["last"] = time.monotonic()
+
+
+def _fetch_link_type(url, base_url, context):
+    """Fetch one book page and cache its type. Call with _FETCH_LOCK held."""
+    ctx_str = f" (person: {context})" if context else ""
+    error = None
     for attempt in range(3):
+        _wait_for_fetch_slot()
         try:
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
@@ -494,97 +588,54 @@ def _determine_link_type(url, context=None):
             )
             with urllib.request.urlopen(req, timeout=5, context=ctx) as response:
                 html = response.read().decode("utf-8", errors="ignore").lower()
-
-                # Extract headings and title to avoid matching sidebar navigation lists
-                headings = re.findall(
-                    r"<title>(.*?)</title>|<h\d[^>]*>(.*?)</h\d>", html, flags=re.DOTALL
-                )
-                text_to_search = " ".join([m[0] or m[1] for m in headings])
-
-                types = []
-                BIRTH_KW = [
-                    "taufbuch",
-                    "krstna knjiga",
-                    "krsti",
-                    "taufen",
-                    "baptisms",
-                    "baptismal register",
-                ]
-                DEATH_KW = [
-                    "sterbebuch",
-                    "mrliška knjiga",
-                    "mrliči",
-                    "sterbefälle",
-                    "deaths",
-                    "burial register",
-                    "burials",
-                ]
-                MARRIAGE_KW = [
-                    "trauungsbuch",
-                    "poročna knjiga",
-                    "poroke",
-                    "trauungen",
-                    "kopulationsbuch",
-                    "marriages",
-                    "marriage register",
-                ]
-
-                if any(kw in text_to_search for kw in BIRTH_KW):
-                    types.append("birth")
-                if any(kw in text_to_search for kw in DEATH_KW):
-                    types.append("death")
-                if any(kw in text_to_search for kw in MARRIAGE_KW):
-                    types.append("marriage")
-
-                # If headings didn't yield anything, try the whole HTML but strip <a> tags
-                # to avoid the navigation menu containing all book types
-                if not types:
-                    clean_html = re.sub(
-                        r"<a\s+[^>]*>.*?</a>", "", html, flags=re.DOTALL
-                    )
-                    if any(kw in clean_html for kw in BIRTH_KW):
-                        types.append("birth")
-                    if any(kw in clean_html for kw in DEATH_KW):
-                        types.append("death")
-                    if any(kw in clean_html for kw in MARRIAGE_KW):
-                        types.append("marriage")
-
-                _URL_CACHE[base_url] = types
-                return types
+            types = _classify_book_page(html)
+            _URL_CACHE[base_url] = types
+            _FETCH_STATE["refused"] = 0
+            _FETCH_STATE["new"] += 1
+            if _FETCH_STATE["new"] % CACHE_SAVE_EVERY == 0:
+                save_url_cache()
+            return types
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                ctx_str = f" (person: {context})" if context else ""
                 print(
                     f"  [!] 404 Not Found (broken link) — cached: {base_url}{ctx_str}",
                     file=sys.stderr,
                 )
                 _BROKEN_CACHE.add(base_url)
                 return []
-            if attempt < 2:
-                time.sleep(1 * (attempt + 1))
-            else:
-                ctx_str = f" (person: {context})" if context else ""
-                display_url = url if url != base_url else base_url
-                print(
-                    f"  [!] Failed to fetch {display_url}{ctx_str} after 3 attempts: {e}",
-                    file=sys.stderr,
-                )
+            if e.code in (403, 429):
+                # The server is refusing us. Retrying only prolongs the block,
+                # so give up on this URL and, after a few in a row, on the run.
                 _ERROR_CACHE.add(base_url)
+                _FETCH_STATE["refused"] += 1
+                if _FETCH_STATE["refused"] >= REFUSED_LIMIT:
+                    _FETCH_STATE["stopped"] = True
+                    print(
+                        f"  [!] {REFUSED_LIMIT} requests in a row refused "
+                        f"(HTTP {e.code}, last: {base_url}) — no more link pages "
+                        "are fetched in this run. Links not yet in "
+                        f"{CACHE_FILE} stay on the event they were recorded on; "
+                        "run again later to resolve them.",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(
+                        f"  [!] HTTP {e.code} for {base_url}{ctx_str}",
+                        file=sys.stderr,
+                    )
                 return []
+            error = e
         except Exception as e:
-            if attempt < 2:
-                time.sleep(1 * (attempt + 1))
-            else:
-                ctx_str = f" (person: {context})" if context else ""
-                display_url = url if url != base_url else base_url
-                print(
-                    f"  [!] Failed to fetch {display_url}{ctx_str} after 3 attempts: {e}",
-                    file=sys.stderr,
-                )
-                _ERROR_CACHE.add(base_url)
-                return []
+            error = e
+        if attempt < 2:
+            time.sleep(1 * (attempt + 1))
 
-    _URL_CACHE[base_url] = []  # Fallback
+    display_url = url if url != base_url else base_url
+    print(
+        f"  [!] Failed to fetch {display_url}{ctx_str} after 3 attempts: {error}",
+        file=sys.stderr,
+    )
+    _ERROR_CACHE.add(base_url)
     return []
 
 
@@ -1549,32 +1600,36 @@ def main():
     contributors = _load_contributors()
 
     # Process files in parallel; print each file's output as its future completes.
-    with ThreadPoolExecutor(max_workers=args.workers) as executor:
-        futures = {
-            executor.submit(
-                _process_one_file,
-                filename,
-                full_mode or filename in forced_files,
-                contributors,
-                input_dir,
-                OUTPUT_DIR,
-                args.persons_only,
-            ): filename
-            for filename in gedcom_files
-        }
-        pending = set(futures.values())
-        for future in as_completed(futures):
-            pending.discard(futures[future])
-            meta, log_lines = future.result()
-            for line in log_lines:
-                print(line)
-            if meta is not None:
-                metadata.append(meta)
-            if 0 < len(pending) <= args.workers:
-                print(
-                    f"Waiting for: {', '.join(sorted(pending, key=sort_key))}",
-                    file=sys.stderr,
-                )
+    # Whatever ends the run (Ctrl-C included), keep the link types fetched so far.
+    try:
+        with ThreadPoolExecutor(max_workers=args.workers) as executor:
+            futures = {
+                executor.submit(
+                    _process_one_file,
+                    filename,
+                    full_mode or filename in forced_files,
+                    contributors,
+                    input_dir,
+                    OUTPUT_DIR,
+                    args.persons_only,
+                ): filename
+                for filename in gedcom_files
+            }
+            pending = set(futures.values())
+            for future in as_completed(futures):
+                pending.discard(futures[future])
+                meta, log_lines = future.result()
+                for line in log_lines:
+                    print(line)
+                if meta is not None:
+                    metadata.append(meta)
+                if 0 < len(pending) <= args.workers:
+                    print(
+                        f"Waiting for: {', '.join(sorted(pending, key=sort_key))}",
+                        file=sys.stderr,
+                    )
+    finally:
+        save_url_cache()
 
     print("Completed!", file=sys.stderr)
 

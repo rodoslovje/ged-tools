@@ -111,3 +111,74 @@ def test_slovenska_biografija_sorted_after_records_before_others():
     dlib = "https://www.dlib.si/details/URN:NBN:SI:DOC-ABC123"
     grave = "https://www.findagrave.com/memorial/12345/ivan-cankar"
     assert _dedup_links([dlib, _SBI, grave, _MATRICULA]) == [_MATRICULA, grave, _SBI, dlib]
+
+
+# ---------------------------------------------------------------------------
+# Fetching book pages: throttled, and stopped once the server refuses us
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def fetch_state(monkeypatch, tmp_path):
+    """Fresh caches and fetch state, with the cache file kept out of the repo."""
+    monkeypatch.setattr(g, "_URL_CACHE", {})
+    monkeypatch.setattr(g, "_ERROR_CACHE", set())
+    monkeypatch.setattr(g, "_BROKEN_CACHE", set())
+    monkeypatch.setattr(
+        g, "_FETCH_STATE", {"last": 0.0, "refused": 0, "stopped": False, "new": 0}
+    )
+    monkeypatch.setattr(g, "CACHE_FILE", str(tmp_path / "url.cache"))
+    slept = []
+    monkeypatch.setattr(g.time, "sleep", slept.append)
+    return slept
+
+
+def _book(n):
+    return f"https://data.matricula-online.eu/sl/slovenia/ljubljana/vrhnika/{n:05d}/"
+
+
+def _refusing(monkeypatch, code=403):
+    requested = []
+
+    def _urlopen(req, *args, **kwargs):
+        requested.append(req.full_url)
+        raise g.urllib.error.HTTPError(req.full_url, code, "Forbidden", {}, None)
+
+    monkeypatch.setattr(g.urllib.request, "urlopen", _urlopen)
+    return requested
+
+
+def test_refused_request_is_not_retried(monkeypatch, fetch_state):
+    requested = _refusing(monkeypatch)
+    assert _determine_link_type(_book(1)) == []
+    assert _determine_link_type(_book(1)) == []
+    assert requested == [_book(1)]
+
+
+def test_fetching_stops_after_refusals_in_a_row(monkeypatch, fetch_state):
+    requested = _refusing(monkeypatch, 429)
+    for n in range(1, 10):
+        assert _determine_link_type(_book(n)) == []
+    assert requested == [_book(n) for n in range(1, g.REFUSED_LIMIT + 1)]
+    # Nothing unresolved is written to the cache, so the next run asks again.
+    assert g._URL_CACHE == {}
+
+
+def test_requests_are_spaced_out(monkeypatch, fetch_state):
+    class _Page:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return "<title>Krstna knjiga</title>".encode()
+
+    monkeypatch.setattr(g.urllib.request, "urlopen", lambda *a, **k: _Page())
+    monkeypatch.setattr(g.time, "monotonic", lambda: 100.0)
+    assert _determine_link_type(_book(1)) == ["birth"]
+    assert _determine_link_type(_book(2)) == ["birth"]
+    assert fetch_state == [g.FETCH_INTERVAL]
+    # A cached book costs no request and no wait.
+    assert _determine_link_type(_book(1) + "?pg=4") == ["birth"]
+    assert fetch_state == [g.FETCH_INTERVAL]
